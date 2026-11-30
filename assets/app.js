@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '1.3.17';
+  const APP_VERSION = '1.3.18';
   const DB_NAME = 'kaxia-db';
   const DB_VERSION = 1;
   const STORE_NAME = 'kv';
@@ -2269,7 +2269,7 @@
     const loansHTML = loans.length
       ? '<div class="loan-history-list">' + loans.map((entry) => {
           const returned = Boolean(entry.returnedDate);
-          return '<div class="loan-history-item"><div class="loan-history-top"><div class="loan-history-person"><span class="borrower-avatar">' + esc(Array.from(entry.borrower || '友')[0]) + '</span>' + esc(entry.borrower || '未填写') + '</div><span class="status-badge ' + (returned ? 'status-returned' : (isOverdueLoan(entry) ? 'status-overdue' : 'status-lent')) + '">' + (returned ? '已归还' : (isOverdueLoan(entry) ? '已逾期' : '借出中')) + '</span></div><div class="loan-history-meta">' + fmtDate(entry.loanDate) + ' 借出' + (entry.dueDate ? ' · 约定 ' + fmtDate(entry.dueDate) + ' 归还' : '') + (returned ? ' · ' + fmtDate(entry.returnedDate) + ' 归还' : '') + '</div>' + (entry.note ? '<div class="loan-history-note">' + esc(entry.note) + '</div>' : '') + (entry.returnNote ? '<div class="loan-history-note">归还备注：' + esc(entry.returnNote) + '</div>' : '') + '</div>';
+          return '<div class="loan-history-item"><div class="loan-history-top"><div class="loan-history-person"><span class="borrower-avatar">' + esc(Array.from(entry.borrower || '友')[0]) + '</span>' + esc(entry.borrower || '未填写') + '</div><span class="status-badge ' + (returned ? 'status-returned' : (isOverdueLoan(entry) ? 'status-overdue' : 'status-lent')) + '">' + (returned ? '已归还' : (isOverdueLoan(entry) ? '已逾期' : '借出中')) + '</span></div><div class="loan-history-meta">' + fmtDate(entry.loanDate) + ' 借出' + (entry.dueDate ? ' · 约定 ' + fmtDate(entry.dueDate) + ' 归还' : '') + (returned ? ' · ' + fmtDate(entry.returnedDate) + ' 归还' : '') + '</div>' + (entry.note ? '<div class="loan-history-note">' + esc(entry.note) + '</div>' : '') + (entry.returnNote ? '<div class="loan-history-note">归还备注：' + esc(entry.returnNote) + '</div>' : '') + '<div class="loan-history-actions"><button type="button" data-action="edit-loan" data-id="' + esc(game.id) + '" data-loan="' + esc(entry.id) + '">' + icon('edit') + '编辑</button><button type="button" data-action="delete-loan" data-id="' + esc(game.id) + '" data-loan="' + esc(entry.id) + '">' + icon('trash') + '删除</button></div></div>';
         }).join('') + '</div>'
       : '<div class="log-empty">还没有出借记录。' + (loan ? '' : '点「登记出借」开始记录。') + '</div>';
 
@@ -2960,6 +2960,141 @@
           close();
           refreshAfterMutation();
           toast('已登记借给 ' + loan.borrower + '。', 'success');
+        });
+      }
+    });
+  }
+
+  async function deleteLoanRecord(gameId, loanId) {
+    const game = state.games.find((item) => item.id === gameId);
+    if (!game) return;
+    const loans = Array.isArray(game.loans) ? game.loans : [];
+    const index = loans.findIndex((entry) => entry.id === loanId);
+    if (index < 0) return;
+    const confirmed = await askConfirm({
+      title: '删除出借记录',
+      heading: '删除这条记录？',
+      message: '会从这张卡带的出借历史中移除这次借出和归还信息。',
+      confirmText: '删除',
+      danger: true
+    });
+    if (!confirmed) return;
+    loans.splice(index, 1);
+    game.updatedAt = new Date().toISOString();
+    scheduleSave(0);
+    refreshAfterMutation();
+    toast('出借记录已删除。', 'success');
+  }
+
+  function openLoanEditModal(gameId, loanId) {
+    const game = state.games.find((item) => item.id === gameId);
+    if (!game) return;
+    const loans = Array.isArray(game.loans) ? game.loans : [];
+    const index = loans.findIndex((entry) => entry.id === loanId);
+    if (index < 0) {
+      toast('没有找到这条出借记录。', 'error');
+      return;
+    }
+    const entry = loans[index];
+    const formId = 'loanEditForm_' + Date.now();
+    const body =
+      '<div class="form-summary">' + coverHTML(game, 'cover-mini') + '<div><strong>' + esc(game.title) + '</strong><small>编辑借出与归还记录</small></div></div>' +
+      '<form id="' + formId + '" novalidate>' +
+        '<div class="form-grid">' +
+          '<div class="form-field full"><label for="loanEditBorrower">借给谁 <span class="req">*</span></label><input id="loanEditBorrower" class="input" maxlength="60" autocomplete="off" value="' + esc(entry.borrower || '') + '"><span class="field-error" id="loanEditBorrowerError">请填写借出对象</span></div>' +
+          '<div class="form-field full"><label for="loanEditContact">联系方式</label><input id="loanEditContact" class="input" maxlength="120" value="' + esc(entry.contact || '') + '"></div>' +
+          '<div class="form-field"><label for="loanEditDate">借出日期</label><input id="loanEditDate" class="input date-input" type="text" readonly data-date-picker placeholder="YYYY-MM-DD" value="' + esc(entry.loanDate || todayISO()) + '"></div>' +
+          '<div class="form-field"><label for="loanEditDue">约定归还日期</label><input id="loanEditDue" class="input date-input" type="text" readonly data-date-picker placeholder="YYYY-MM-DD" value="' + esc(entry.dueDate || '') + '"><label class="checkbox-row"><input id="loanEditNoDue" type="checkbox"' + (entry.dueDate ? '' : ' checked') + '> 暂无归还时间</label><span class="field-error" id="loanEditDueError">归还日期不能早于借出日期</span></div>' +
+          '<div class="form-field"><label for="loanEditReturned">实际归还日期</label><input id="loanEditReturned" class="input date-input" type="text" readonly data-date-picker placeholder="YYYY-MM-DD" value="' + esc(entry.returnedDate || '') + '"><label class="checkbox-row"><input id="loanEditLent" type="checkbox"' + (entry.returnedDate ? '' : ' checked') + '> 仍在借出</label><span class="field-error" id="loanEditReturnedError">归还日期不能早于借出日期</span></div>' +
+          '<div class="form-field full"><label for="loanEditNote">借出备注</label><textarea id="loanEditNote" class="textarea" maxlength="1000">' + esc(entry.note || '') + '</textarea></div>' +
+          '<div class="form-field full"><label for="loanEditReturnNote">归还备注</label><textarea id="loanEditReturnNote" class="textarea" maxlength="1000">' + esc(entry.returnNote || '') + '</textarea></div>' +
+        '</div>' +
+      '</form>';
+    createModal({
+      title: '编辑出借记录',
+      subtitle: '修改借出人、日期和归还信息。',
+      body,
+      footer:
+        '<button type="button" class="btn btn-danger btn-sm" data-loan-delete>删除记录</button>' +
+        '<button type="button" class="btn btn-ghost" data-close>取消</button>' +
+        '<button type="submit" class="btn btn-primary" form="' + formId + '">保存修改</button>',
+      onMount: (layer, close) => {
+        const form = layer.querySelector('#' + formId);
+        const borrower = layer.querySelector('#loanEditBorrower');
+        const borrowerError = layer.querySelector('#loanEditBorrowerError');
+        const loanDate = layer.querySelector('#loanEditDate');
+        const dueDate = layer.querySelector('#loanEditDue');
+        const noDue = layer.querySelector('#loanEditNoDue');
+        const returned = layer.querySelector('#loanEditReturned');
+        const lent = layer.querySelector('#loanEditLent');
+        const dueError = layer.querySelector('#loanEditDueError');
+        const returnedError = layer.querySelector('#loanEditReturnedError');
+        const syncDue = () => {
+          dueDate.disabled = noDue.checked;
+          if (noDue.checked) dueDate.value = '';
+        };
+        const syncReturned = () => {
+          returned.disabled = lent.checked;
+          if (lent.checked) returned.value = '';
+        };
+        noDue.addEventListener('change', syncDue);
+        lent.addEventListener('change', syncReturned);
+        syncDue();
+        syncReturned();
+        borrower.addEventListener('input', () => {
+          borrower.classList.remove('invalid');
+          borrowerError.classList.remove('show');
+        });
+        form.addEventListener('submit', (event) => {
+          event.preventDefault();
+          const name = borrower.value.trim();
+          if (!name) {
+            borrower.classList.add('invalid');
+            borrowerError.classList.add('show');
+            borrower.focus();
+            return;
+          }
+          if (!noDue.checked && loanDate.value && dueDate.value && dueDate.value < loanDate.value) {
+            dueError.classList.add('show');
+            dueDate.focus();
+            return;
+          }
+          if (!lent.checked && loanDate.value && returned.value && returned.value < loanDate.value) {
+            returnedError.classList.add('show');
+            returned.focus();
+            return;
+          }
+          loans[index] = {
+            ...entry,
+            borrower: name,
+            contact: layer.querySelector('#loanEditContact').value.trim(),
+            loanDate: loanDate.value || todayISO(),
+            dueDate: noDue.checked ? '' : dueDate.value,
+            returnedDate: lent.checked ? '' : returned.value,
+            note: layer.querySelector('#loanEditNote').value.trim(),
+            returnNote: layer.querySelector('#loanEditReturnNote').value.trim()
+          };
+          game.updatedAt = new Date().toISOString();
+          scheduleSave(0);
+          close();
+          refreshAfterMutation();
+          toast('出借记录已更新。', 'success');
+        });
+        layer.querySelector('[data-loan-delete]').addEventListener('click', async () => {
+          const confirmed = await askConfirm({
+            title: '删除出借记录',
+            heading: '删除这条记录？',
+            message: '会从这张卡带的出借历史中移除这次借出和归还信息。',
+            confirmText: '删除',
+            danger: true
+          });
+          if (!confirmed) return;
+          loans.splice(index, 1);
+          game.updatedAt = new Date().toISOString();
+          scheduleSave(0);
+          close();
+          refreshAfterMutation();
+          toast('出借记录已删除。', 'success');
         });
       }
     });
@@ -5127,6 +5262,12 @@
       } else if (action === 'return-loan') {
         event.preventDefault();
         openReturnDialog(id);
+      } else if (action === 'edit-loan') {
+        event.preventDefault();
+        if (id && actionElement.dataset.loan) openLoanEditModal(id, actionElement.dataset.loan);
+      } else if (action === 'delete-loan') {
+        event.preventDefault();
+        if (id && actionElement.dataset.loan) deleteLoanRecord(id, actionElement.dataset.loan);
       } else if (action === 'toggle-view') {
         event.preventDefault();
         state.preferences.view = actionElement.dataset.view === 'list' ? 'list' : 'grid';

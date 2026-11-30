@@ -3,6 +3,13 @@
 
 按版本倒序排列。
 
+1.3.18
+-----
+- 任天堂同步改用家长控制 v1 接口：`/v1/users/{id}/devices` 和 `/v1/devices/{id}/daily_summaries`。
+- 任天堂同步使用 Nintendo Account access token 连接 Moon API。
+- 出借记录支持编辑借出人、联系方式、借出日期、约定归还日期、归还日期和备注。
+- 归还记录支持编辑和删除。
+
 1.3.17
 -----
 - 卡带详情操作按钮改为移动端两列排列。

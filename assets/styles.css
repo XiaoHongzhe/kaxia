@@ -1770,6 +1770,10 @@ button:focus:not(:focus-visible), a:focus:not(:focus-visible) { outline: none; }
 .loan-history-person .borrower-avatar { width: 24px; height: 24px; font-size: 9px; }
 .loan-history-meta { margin-top: 5px; font-size: 9.5px; color: var(--muted); }
 .loan-history-note { margin-top: 6px; padding: 6px 8px; border-radius: 7px; background: var(--paper); font-size: 9.5px; color: var(--muted); }
+.loan-history-actions { display: flex; align-items: center; gap: 12px; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--line); }
+.loan-history-actions button { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--muted); font-size: 9.5px; cursor: pointer; }
+.loan-history-actions button:hover { color: var(--ink); }
+.loan-history-actions .icon { width: 12px; height: 12px; }
 
 .note-box {
   padding: 14px;

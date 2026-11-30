@@ -42,12 +42,10 @@ final class NintendoApiClient {
     static final String SESSION_TOKEN_URL = "https://accounts.nintendo.com/connect/1.0.0/api/session_token";
     static final String TOKEN_URL = "https://accounts.nintendo.com/connect/1.0.0/api/token";
     static final String ACCOUNT_URL = "https://api.accounts.nintendo.com/2.0.0/users/me";
-    static final String API_BASE = "https://app.lp1.znma.srv.nintendo.net";
+    static final String API_BASE = "https://api-lp1.pctl.srv.nintendo.net/moon";
     static final String APP_PKG = "com.nintendo.znma";
-    // 任天堂会随官方家长控制 App 更新提高接口版本要求。
-    // 2.6.0 / 700 在 2026 年 11 月官方 2.7.0 上线后开始返回 HTTP 400 update_required。
-    static final String APP_VERSION = "2.7.0";
-    static final String APP_BUILD = "740";
+    static final String APP_VERSION = "1.17.0";
+    static final String APP_BUILD = "261";
     static final String OS_NAME = "ANDROID";
     static final String OS_VERSION = "34";
     static final String DEVICE_MODEL = "Pixel 4 XL";
@@ -129,10 +127,13 @@ final class NintendoApiClient {
         String sessionToken = NintendoStore.getSessionToken(context, accountId);
         if (sessionToken == null) throw new Exception("授权已失效，请重新登录任天堂账号");
         JSONObject token = requestToken(sessionToken);
-        String idToken = token.optString("id_token", "");
-        if (idToken.isEmpty()) throw new Exception("任天堂没有返回 id_token");
+        String accessToken = token.optString("access_token", "");
+        if (accessToken.isEmpty()) throw new Exception("任天堂没有返回 access_token");
+        JSONObject storedAccount = NintendoStore.getAccount(context, accountId);
+        String naId = storedAccount == null ? "" : storedAccount.optString("id", "");
+        if (naId.isEmpty()) throw new Exception("任天堂账号信息不完整，请重新登录");
 
-        JSONArray devices = fetchDevices(idToken);
+        JSONArray devices = fetchDevices(accessToken, naId);
         if (devices.length() == 0) {
             throw new Exception("这个任天堂账号下没有已绑定的 Switch 主机。请先在 Nintendo Switch Parental Controls App 中绑定主机。");
         }
@@ -167,7 +168,7 @@ final class NintendoApiClient {
 
             JSONArray days;
             try {
-                days = fetchDailySummaries(idToken, deviceId);
+                days = fetchDailySummaries(accessToken, deviceId);
             } catch (Exception dailyError) {
                 if (isNotFound(dailyError)) {
                     deviceErrors.add(label);
@@ -319,30 +320,30 @@ final class NintendoApiClient {
         }
     }
 
-    private static JSONArray fetchDevices(String idToken) throws Exception {
+    private static JSONArray fetchDevices(String accessToken, String naId) throws Exception {
         JSONObject root;
         try {
-            root = moonRequest(idToken, "/v2/actions/user/fetchOwnedDevices");
+            root = moonRequest(accessToken, "/v1/users/" + enc(naId) + "/devices");
         } catch (Exception error) {
             if (isNotFound(error)) {
                 throw new Exception("找不到已绑定的 Switch 主机（404）。请确认登录的是家长账号，并在 Nintendo Switch Parental Controls App 中重新绑定主机。", error);
             }
             throw error;
         }
-        JSONArray list = firstArray(root, "ownedDevices", "devices", "items");
+        JSONArray list = firstArray(root, "items", "devices", "ownedDevices");
         return list == null ? new JSONArray() : list;
     }
 
-    private static JSONArray fetchDailySummaries(String idToken, String deviceId) throws Exception {
+    private static JSONArray fetchDailySummaries(String accessToken, String deviceId) throws Exception {
         JSONObject root = moonRequest(
-            idToken,
-            "/v2/actions/playSummary/fetchDailySummaries?deviceId=" + enc(deviceId)
+            accessToken,
+            "/v1/devices/" + enc(deviceId) + "/daily_summaries"
         );
-        JSONArray list = firstArray(root, "dailySummaries", "items");
+        JSONArray list = firstArray(root, "items", "dailySummaries");
         return list == null ? new JSONArray() : list;
     }
 
-    private static JSONObject moonRequest(String idToken, String path) throws Exception {
+    private static JSONObject moonRequest(String accessToken, String path) throws Exception {
         Map<String, String> headers = new HashMap<>();
         String language = Locale.getDefault().toLanguageTag();
         String timeZone = TimeZone.getDefault().getID();
@@ -357,7 +358,7 @@ final class NintendoApiClient {
         headers.put("X-Moon-Os-Language", language);
         headers.put("X-Moon-App-Language", language);
         try {
-            return requestJson("GET", API_BASE + path, null, headers, "Bearer " + idToken);
+            return requestJson("GET", API_BASE + path, null, headers, "Bearer " + accessToken);
         } catch (Exception error) {
             throw new Exception(error.getMessage() + "  [" + path + "]", error);
         }
