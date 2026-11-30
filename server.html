@@ -47,6 +47,11 @@ a.btn.green{background:var(--accent-2);border-color:var(--accent-2);color:#fff}
     <div class="row"><span>数据文件</span><span>data/sync-data.json</span></div>
     <div class="row"><span>自动备份</span><span>%LOCALAPPDATA%\Kaxia\sync-backups</span></div>
   </div>
+  <div class="panel">
+    <h2>调试报告</h2>
+    <div id="debugReports"><div class="note">正在读取…</div></div>
+    <p class="note">报告保存在 data/debug，包含说明、运行日志和截图文件。</p>
+  </div>
   <div class="actions">
     <a class="btn primary" href="/">打开网页版卡匣</a>
     <a class="btn green" href="/app/latest.apk">下载最新 APK</a>
@@ -79,6 +84,15 @@ const fmtTime = (value) => {
   } catch (error) {
     document.querySelector('#status').textContent = '连接失败';
     document.querySelector('#status').className = 'err';
+  }
+  try {
+    const reports = await (await fetch('/api/debug/reports', { cache: 'no-store' })).json();
+    const list = reports && Array.isArray(reports.reports) ? reports.reports : [];
+    document.querySelector('#debugReports').innerHTML = list.length
+      ? list.map((item) => '<div class="row"><span>' + (item.note || '未填写说明') + '</span><span>' + (item.createdAt || '') + ' · ' + (item.version || '') + '</span></div>').join('')
+      : '<div class="note">还没有调试报告。</div>';
+  } catch (error) {
+    document.querySelector('#debugReports').innerHTML = '<div class="note">调试报告读取失败。</div>';
   }
   try {
     const app = await (await fetch('/api/app/info', { cache: 'no-store' })).json();

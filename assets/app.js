@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '1.3.15';
+  const APP_VERSION = '1.3.16';
   const DB_NAME = 'kaxia-db';
   const DB_VERSION = 1;
   const STORE_NAME = 'kv';
@@ -111,6 +111,9 @@
   let updateWaiting = false;
   let updateReloading = false;
   let booted = false;
+  let debugLogs = [];
+  let debugShots = [];
+  let debugBusy = false;
 
   /* ---------------------------------------------------------
      Small helpers
@@ -1149,7 +1152,56 @@
     });
   }
 
+  function debugNow() {
+    return new Date().toISOString();
+  }
+
+  function recordDebug(level, message, extra = '') {
+    try {
+      const text = String(message == null ? '' : message).slice(0, 4000);
+      debugLogs.push({
+        time: debugNow(),
+        level: String(level || 'info').slice(0, 20),
+        message: text,
+        extra: String(extra || '').slice(0, 4000)
+      });
+      if (debugLogs.length > 300) debugLogs = debugLogs.slice(-300);
+      localStorage.setItem('kaxia.debug.logs.v1', JSON.stringify(debugLogs));
+    } catch (error) { /* debug log stays in memory */ }
+  }
+
+  function loadDebugLogs() {
+    try {
+      const data = JSON.parse(localStorage.getItem('kaxia.debug.logs.v1') || '[]');
+      if (Array.isArray(data)) debugLogs = data.slice(-300);
+    } catch (error) { debugLogs = []; }
+  }
+
+  function installDebugHooks() {
+    loadDebugLogs();
+    window.addEventListener('error', (event) => {
+      recordDebug('error', event.message || '脚本错误', event.error && event.error.stack ? event.error.stack : '');
+    });
+    window.addEventListener('unhandledrejection', (event) => {
+      const reason = event.reason;
+      recordDebug('error', reason && reason.message ? reason.message : String(reason || 'Promise 错误'), reason && reason.stack ? reason.stack : '');
+    });
+    const originalError = console.error;
+    if (originalError && !originalError.__kaxiaDebug) {
+      const wrapped = function (...args) {
+        recordDebug('console', args.map((item) => {
+          try { return typeof item === 'string' ? item : JSON.stringify(item); } catch (error) { return String(item); }
+        }).join(' '));
+        return originalError.apply(console, args);
+      };
+      wrapped.__kaxiaDebug = true;
+      console.error = wrapped;
+    }
+    recordDebug('info', 'App 启动');
+  }
+
   function toast(message, type = 'success', action = null) {
+    if (type === 'error') recordDebug('toast-error', message);
     const root = $('#toast-root');
     if (!root) return;
     const element = document.createElement('div');
@@ -4288,6 +4340,137 @@
     toast(mode === 'overwrite' ? '已用任天堂数据更新选中卡带。' : '已同步 ' + fmtHours(changed) + ' 到卡带库。', 'success');
   }
 
+  function renderDebugShots() {
+    const box = $('#debugShots');
+    if (!box) return;
+    box.innerHTML = debugShots.length
+      ? debugShots.map((shot, index) => '<div class="debug-shot"><img src="' + esc(shot.data) + '" alt=""><button type="button" data-debug-remove="' + index + '" aria-label="移除截图">×</button></div>').join('')
+      : '<span class="debug-empty">还没有附加截图。可以截取当前画面，或从相册选择。</span>';
+    box.querySelectorAll('[data-debug-remove]').forEach((button) => {
+      button.addEventListener('click', () => {
+        debugShots.splice(Number(button.dataset.debugRemove), 1);
+        renderDebugShots();
+      });
+    });
+  }
+
+  function addDebugShot(data, label) {
+    if (!data) return;
+    if (debugShots.length >= 3) {
+      toast('最多附加 3 张截图。', 'info');
+      return;
+    }
+    debugShots.push({ data, label: String(label || '截图').slice(0, 40) });
+    renderDebugShots();
+  }
+
+  async function captureDebugShot() {
+    if (debugBusy) return;
+    const plugin = isNativeApp() ? nativePlugin('DebugBridge') : null;
+    if (!plugin) {
+      const input = $('#debugFiles');
+      if (input) input.click();
+      else toast('当前环境可以点「选择截图」附加图片。', 'info');
+      return;
+    }
+    debugBusy = true;
+    try {
+      const result = await plugin.capture();
+      addDebugShot(result && result.data ? result.data : '', '当前画面');
+      toast('已截取当前画面。', 'success');
+    } catch (error) {
+      toast(error && error.message ? error.message : '截图失败', 'error');
+    } finally {
+      debugBusy = false;
+    }
+  }
+
+  async function addDebugFiles(files) {
+    const list = Array.from(files || []).slice(0, Math.max(0, 3 - debugShots.length));
+    for (const file of list) {
+      try {
+        const data = await compressImage(file, { maxWidth: 1400, maxHeight: 1400, quality: 0.82, limit: 1400000 });
+        addDebugShot(data, file.name || '相册截图');
+      } catch (error) {
+        toast(error && error.message ? error.message : '截图读取失败', 'error');
+      }
+    }
+  }
+
+  async function sendDebugReport() {
+    if (debugBusy) return;
+    const note = ($('#debugNote') && $('#debugNote').value.trim()) || '';
+    const native = isNativeApp();
+    let server = null;
+    if (native) {
+      server = lanSelected >= 0 ? lanServers[lanSelected] : null;
+      if (!server) {
+        toast('请先在「局域网同步」搜索电脑，再发送调试报告。', 'info');
+        return;
+      }
+    } else if (!serverMode) {
+      toast('请通过电脑上的卡匣服务打开网页版，再发送调试报告。', 'info');
+      return;
+    }
+    debugBusy = true;
+    try {
+      const payload = JSON.stringify({
+        app: 'kaxia',
+        version: APP_VERSION,
+        platform: navigator.userAgent,
+        route: currentRoute,
+        note,
+        logs: debugLogs.slice(-200),
+        context: {
+          gameCount: state.games.length,
+          storage: storageMode,
+          serverMode,
+          hasLanServer: Boolean(server)
+        },
+        screenshots: debugShots.map((shot) => ({ data: shot.data, label: shot.label }))
+      });
+      let id = '';
+      if (native) {
+        const result = await nativePlugin('DebugBridge').uploadReport({
+          serverUrl: server.url,
+          token: server.token,
+          payload
+        });
+        id = result && result.id ? result.id : '';
+      } else {
+        const response = await fetch('/api/debug/report', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload
+        });
+        if (!response.ok) throw new Error(await lanResponseError(response));
+        const result = await response.json();
+        id = result && result.id ? result.id : '';
+      }
+      debugShots = [];
+      const noteInput = $('#debugNote');
+      if (noteInput) noteInput.value = '';
+      renderDebugShots();
+      toast('调试报告已发送到电脑' + (id ? '：' + id : '') + '。', 'success');
+    } catch (error) {
+      toast(error && error.message ? error.message : '调试报告发送失败', 'error');
+    } finally {
+      debugBusy = false;
+    }
+  }
+
+  function bindDebugControls(layer) {
+    renderDebugShots();
+    const input = layer.querySelector('#debugFiles');
+    if (input) {
+      input.addEventListener('change', () => {
+        addDebugFiles(input.files);
+        input.value = '';
+      });
+    }
+  }
+
   function openSettings() {
     const modeLabel = serverMode ? '电脑卡匣服务（data/sync-data.json）' : (storageMode === 'idb' ? 'IndexedDB（浏览器数据库）' : 'localStorage（浏览器本地存储）');
     const installNote = deferredInstallPrompt ? '浏览器已准备好安装包。' : '在支持安装的浏览器里，可以把卡匣添加到桌面。';
@@ -4298,6 +4481,12 @@
       '<div class="settings-section">' + installCard + '</div>' +
       '<div class="settings-section"><div class="settings-title">' + icon('gamepad') + '任天堂账号同步（实验性）</div><div id="nintendoAccounts">' + nintendoAccountsHTML() + '</div></div>' +
       '<div class="settings-section"><div class="settings-title">' + icon('refresh') + '局域网同步</div>' + lanSyncHTML() + '</div>' +
+      '<div class="settings-section"><div class="settings-title">' + icon('alert') + '调试与反馈</div>' +
+        '<div class="debug-box"><textarea id="debugNote" class="textarea" maxlength="2000" placeholder="简单描述遇到的问题，例如：点击上传后提示接口不存在"></textarea>' +
+        '<div class="debug-shots" id="debugShots"><span class="debug-empty">还没有附加截图。可以截取当前画面，或从相册选择。</span></div>' +
+        '<div class="debug-actions"><button type="button" class="btn btn-secondary btn-sm" data-action="debug-capture">截取当前画面</button><label class="btn btn-secondary btn-sm" for="debugFiles">选择截图</label><input id="debugFiles" type="file" accept="image/*" multiple hidden><button type="button" class="btn btn-primary btn-sm" data-action="debug-send">发送到电脑</button></div>' +
+        '<small class="debug-hint">报告包含说明、最近 300 条日志和最多 3 张截图，保存到电脑 data/debug。</small></div>' +
+      '</div>' +
       '<div class="settings-section"><div class="settings-title">' + icon('database') + '数据与备份</div>' +
         '<div class="settings-row"><span class="settings-row-icon">' + icon('database') + '</span><div class="settings-row-copy"><strong>本地保存</strong><small id="storageUsage">' + modeLabel + ' · 正在计算占用空间…</small></div></div>' +
         '<div class="settings-row"><span class="settings-row-icon">' + icon('download') + '</span><div class="settings-row-copy"><strong>导出备份（照片文件）</strong><small>ZIP 包内包含 backup.json、photos/ 和 covers/ 图片文件。</small></div><button type="button" class="btn btn-secondary" data-action="export-backup">导出</button></div>' +
@@ -4324,6 +4513,7 @@
           input.value = '';
         });
         updateStorageInfo();
+        bindDebugControls(layer);
         refreshNintendoAccounts();
         setTimeout(lanCheckUpdate, 0);
         bindLanAutoControls();
@@ -4970,6 +5160,12 @@
         else if (filter === 'cartridge') filters.cartridge = 'all';
         else if (filter === 'tag') filters.tag = 'all';
         paintLibrary();
+      } else if (action === 'debug-capture') {
+        event.preventDefault();
+        captureDebugShot();
+      } else if (action === 'debug-send') {
+        event.preventDefault();
+        sendDebugReport();
       } else if (action === 'export-backup') {
         event.preventDefault();
         exportBackup();
@@ -5238,6 +5434,7 @@
      --------------------------------------------------------- */
 
   async function init() {
+    installDebugHooks();
     bindEvents();
     serverMode = await detectServerMode();
     if (serverMode) {

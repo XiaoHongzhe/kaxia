@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NintendoPlugin.class);
         registerPlugin(RegionScannerPlugin.class);
         registerPlugin(LanSyncPlugin.class);
+        registerPlugin(DebugBridgePlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

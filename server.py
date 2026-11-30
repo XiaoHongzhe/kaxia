@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import errno
 import hmac
 import json
@@ -182,6 +183,90 @@ def local_ip_for(peer_ip: str) -> str:
             return socket.gethostbyname(socket.gethostname())
         except Exception:
             return "127.0.0.1"
+
+
+DEBUG_DIR = SYNC_DIR / "debug"
+MAX_DEBUG_BYTES = 40 * 1024 * 1024
+
+
+def save_debug_report(payload: dict) -> dict:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    report_id = stamp + "-" + secrets.token_hex(2)
+    folder = DEBUG_DIR / report_id
+    folder.mkdir(parents=True, exist_ok=True)
+    files = []
+    screenshots = payload.get("screenshots", [])
+    if not isinstance(screenshots, list):
+        screenshots = []
+    for index, item in enumerate(screenshots[:4]):
+        try:
+            source = item.get("data", "") if isinstance(item, dict) else str(item)
+            if "," not in source:
+                continue
+            header, encoded = source.split(",", 1)
+            mime = "image/webp"
+            if ";" in header:
+                mime = header[5:header.index(";")].lower()
+            ext = "png" if "png" in mime else ("jpg" if "jpeg" in mime or "jpg" in mime else "webp")
+            raw = base64.b64decode(encoded)
+            if not raw or len(raw) > 12 * 1024 * 1024:
+                continue
+            name = f"screenshot-{index + 1}.{ext}"
+            (folder / name).write_bytes(raw)
+            files.append({"name": name, "mime": mime, "bytes": len(raw), "label": str(item.get("label", ""))[:80] if isinstance(item, dict) else ""})
+        except Exception:
+            continue
+    note = str(payload.get("note", ""))[:4000]
+    logs = payload.get("logs", [])
+    if not isinstance(logs, list):
+        logs = []
+    logs = logs[-300:]
+    report = {
+        "id": report_id,
+        "createdAt": iso_now(),
+        "app": str(payload.get("app", "kaxia"))[:40],
+        "version": str(payload.get("version", ""))[:40],
+        "platform": str(payload.get("platform", ""))[:120],
+        "route": str(payload.get("route", ""))[:200],
+        "note": note,
+        "screenshots": files,
+        "logs": logs,
+        "context": payload.get("context", {}) if isinstance(payload.get("context"), dict) else {}
+    }
+    (folder / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    summary = [
+        f"卡匣调试报告 {report_id}",
+        f"时间: {report['createdAt']}",
+        f"版本: {report['version']} / {report['platform']}",
+        f"页面: {report['route']}",
+        f"说明: {note}",
+        f"截图: {len(files)}",
+        "",
+        "最近日志:"
+    ]
+    for item in logs[-40:]:
+        try:
+            summary.append(f"[{item.get('time', '')}] {item.get('level', '')} {item.get('message', '')}")
+        except Exception:
+            pass
+    (folder / "summary.txt").write_text("\n".join(summary), encoding="utf-8")
+    return report
+
+
+def debug_reports(limit: int = 30) -> list:
+    items = []
+    try:
+        folders = sorted([p for p in DEBUG_DIR.iterdir() if p.is_dir()], key=lambda p: p.name, reverse=True)
+    except OSError:
+        return items
+    for folder in folders[:limit]:
+        try:
+            report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+            report.pop("logs", None)
+            items.append(report)
+        except Exception:
+            continue
+    return items
 
 
 def read_sync_state() -> dict:
@@ -442,6 +527,7 @@ class AppHandler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path in ("/server", "/server.html"):
+            self._sync_cookie = True
             try:
                 data = (ROOT / "server.html").read_bytes()
             except OSError:
@@ -453,6 +539,27 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
+            return
+        if path.startswith("/data") or path.startswith("/data/"):
+            self._json(404, {"ok": False, "error": "文件不存在"})
+            return
+        if path == "/api/debug/reports":
+            if not self._authorized():
+                self._json(401, {"ok": False, "error": "配对码不正确"})
+                return
+            self._json(200, {"ok": True, "reports": debug_reports()})
+            return
+        if path == "/api/debug/report":
+            if not self._authorized():
+                self._json(401, {"ok": False, "error": "配对码不正确"})
+                return
+            report_id = (parse_qs(urlparse(self.path).query).get("id") or [""])[0]
+            try:
+                data = json.loads((DEBUG_DIR / report_id / "report.json").read_text(encoding="utf-8"))
+            except Exception:
+                self._json(404, {"ok": False, "error": "调试报告不存在"})
+                return
+            self._json(200, {"ok": True, "report": data})
             return
         if path == "/api/app/info":
             self._json(200, app_update_info())
@@ -515,12 +622,38 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if path == "/":
+        if path in ("/", "/server", "/server.html"):
             self._sync_cookie = True
         super().do_GET()
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path == "/api/debug/report":
+            if not self._authorized():
+                self._json(401, {"ok": False, "error": "配对码不正确"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            if length <= 0 or length > MAX_DEBUG_BYTES:
+                self._json(400, {"ok": False, "error": "调试数据为空或过大"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            except Exception:
+                self._json(400, {"ok": False, "error": "调试数据格式错误"})
+                return
+            if not isinstance(payload, dict):
+                self._json(400, {"ok": False, "error": "调试数据格式错误"})
+                return
+            try:
+                report = save_debug_report(payload)
+            except OSError as error:
+                self._json(500, {"ok": False, "error": f"保存失败：{error}"})
+                return
+            self._json(200, {"ok": True, "id": report["id"], "screenshots": len(report["screenshots"])})
+            return
         if path == "/api/sync/card":
             if not self._authorized():
                 self._json(401, {"ok": False, "error": "配对码不正确"})
