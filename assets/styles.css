@@ -3002,7 +3002,10 @@ button:focus:not(:focus-visible), a:focus:not(:focus-visible) { outline: none; }
   .drawer-hero-cover { width: 98px; }
   .drawer-title { font-size: 21px; }
   .drawer-body { padding: 20px 18px 40px; }
-  .drawer-actions .btn { flex: 1; min-width: 0; }
+  .drawer-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .drawer-actions .btn { width: 100%; min-width: 0; padding: 0 10px; justify-content: center; white-space: nowrap; font-size: 11.5px; }
+  .drawer-actions .btn .icon { flex: 0 0 auto; }
+  .drawer-actions .btn-ghost { grid-column: 1 / -1; justify-self: end; width: auto; min-width: 44px; }
   .info-grid { grid-template-columns: 1fr 1fr; }
   .info-cell { padding: 11px 12px; }
   .play-summary { gap: 13px; padding: 14px; }
