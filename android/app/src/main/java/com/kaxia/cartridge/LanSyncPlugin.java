@@ -323,6 +323,60 @@ public class LanSyncPlugin extends Plugin {
         }).start();
     }
 
+    @PluginMethod
+    public void eshopSearch(PluginCall call) {
+        String serverUrl = call.getString("serverUrl", "");
+        String token = call.getString("token", "");
+        String query = call.getString("query", "");
+        if (serverUrl.isEmpty() || query.isEmpty()) {
+            call.reject("缺少服务地址或搜索词");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                String path = "/api/eshop/search?q=" + java.net.URLEncoder.encode(query, StandardCharsets.UTF_8.name());
+                HttpURLConnection connection = open(serverUrl, path, token, "GET");
+                int status = connection.getResponseCode();
+                String text = read(status >= 400 ? connection.getErrorStream() : connection.getInputStream());
+                connection.disconnect();
+                if (status < 200 || status >= 300) {
+                    call.reject(errorText(text, status));
+                    return;
+                }
+                call.resolve(new JSObject(text));
+            } catch (Exception error) {
+                call.reject(error.getMessage() == null ? "商店搜索失败" : error.getMessage());
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void eshopGame(PluginCall call) {
+        String serverUrl = call.getString("serverUrl", "");
+        String token = call.getString("token", "");
+        String id = call.getString("id", "");
+        if (serverUrl.isEmpty() || id.isEmpty()) {
+            call.reject("缺少服务地址或游戏编号");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                String path = "/api/eshop/game?id=" + java.net.URLEncoder.encode(id, StandardCharsets.UTF_8.name());
+                HttpURLConnection connection = open(serverUrl, path, token, "GET");
+                int status = connection.getResponseCode();
+                String text = read(status >= 400 ? connection.getErrorStream() : connection.getInputStream());
+                connection.disconnect();
+                if (status < 200 || status >= 300) {
+                    call.reject(errorText(text, status));
+                    return;
+                }
+                call.resolve(new JSObject(text));
+            } catch (Exception error) {
+                call.reject(error.getMessage() == null ? "商店读取失败" : error.getMessage());
+            }
+        }).start();
+    }
+
     private HttpURLConnection open(String serverUrl, String path, String token, String method) throws Exception {
         String base = serverUrl.endsWith("/") ? serverUrl.substring(0, serverUrl.length() - 1) : serverUrl;
         HttpURLConnection connection = (HttpURLConnection) new URL(base + path).openConnection();

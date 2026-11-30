@@ -85,15 +85,31 @@ const fmtTime = (value) => {
     document.querySelector('#status').textContent = '连接失败';
     document.querySelector('#status').className = 'err';
   }
-  try {
-    const reports = await (await fetch('/api/debug/reports', { cache: 'no-store' })).json();
-    const list = reports && Array.isArray(reports.reports) ? reports.reports : [];
-    document.querySelector('#debugReports').innerHTML = list.length
-      ? list.map((item) => '<div class="row"><span>' + (item.note || '未填写说明') + '</span><span>' + (item.createdAt || '') + ' · ' + (item.version || '') + '</span></div>').join('')
-      : '<div class="note">还没有调试报告。</div>';
-  } catch (error) {
-    document.querySelector('#debugReports').innerHTML = '<div class="note">调试报告读取失败。</div>';
-  }
+  const loadReports = async () => {
+    try {
+      const reports = await (await fetch('/api/debug/reports', { cache: 'no-store' })).json();
+      const list = reports && Array.isArray(reports.reports) ? reports.reports : [];
+      const box = document.querySelector('#debugReports');
+      box.innerHTML = list.length
+        ? list.map((item) => '<div class="row"><span>' + (item.note || '未填写说明') + ' <b class="' + (item.status === 'resolved' ? 'ok' : 'err') + '">' + (item.status === 'resolved' ? '已解决' : '未解决') + '</b></span><span>' + (item.createdAt || '') + ' · ' + (item.version || '') + ' <button type="button" class="btn debug-status" data-debug-status="' + item.id + '" data-status="' + (item.status === 'resolved' ? 'open' : 'resolved') + '">' + (item.status === 'resolved' ? '重新打开' : '标记已解决') + '</button></span></div>').join('')
+        : '<div class="note">还没有调试报告。</div>';
+      box.querySelectorAll('[data-debug-status]').forEach((button) => {
+        button.addEventListener('click', async () => {
+          try {
+            await fetch('/api/debug/status', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: button.dataset.debugStatus, status: button.dataset.status })
+            });
+            loadReports();
+          } catch (error) { /* 保持当前列表 */ }
+        });
+      });
+    } catch (error) {
+      document.querySelector('#debugReports').innerHTML = '<div class="note">调试报告读取失败。</div>';
+    }
+  };
+  loadReports();
   try {
     const app = await (await fetch('/api/app/info', { cache: 'no-store' })).json();
     const version = app.local && app.local.version ? app.local.version : (app.github && app.github.version) || '—';

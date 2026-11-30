@@ -1,5 +1,5 @@
 /* 卡匣 Service Worker */
-const CACHE_NAME = 'kaxia-shell-v1.3.18';
+const CACHE_NAME = 'kaxia-shell-v1.3.19';
 const APP_SHELL = [
   './',
   './index.html',

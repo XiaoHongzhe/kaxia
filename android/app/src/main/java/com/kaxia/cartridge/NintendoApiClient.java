@@ -44,8 +44,8 @@ final class NintendoApiClient {
     static final String ACCOUNT_URL = "https://api.accounts.nintendo.com/2.0.0/users/me";
     static final String API_BASE = "https://api-lp1.pctl.srv.nintendo.net/moon";
     static final String APP_PKG = "com.nintendo.znma";
-    static final String APP_VERSION = "1.17.0";
-    static final String APP_BUILD = "261";
+    static final String APP_VERSION = "2.6.0";
+    static final String APP_BUILD = "700";
     static final String OS_NAME = "ANDROID";
     static final String OS_VERSION = "34";
     static final String DEVICE_MODEL = "Pixel 4 XL";

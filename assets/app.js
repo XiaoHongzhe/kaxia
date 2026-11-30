@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '1.3.18';
+  const APP_VERSION = '1.3.19';
   const DB_NAME = 'kaxia-db';
   const DB_VERSION = 1;
   const STORE_NAME = 'kv';
@@ -743,6 +743,7 @@
       nintendoImportedMinutes: Math.max(0, Math.round(asNumber(raw.nintendoImportedMinutes, 0))),
       cover: safeImage(raw.cover),
       photos: Array.isArray(raw.photos) ? raw.photos.map(normalizeGamePhoto).filter(Boolean).slice(0, 12) : [],
+      eshop: normalizeEshop(raw.eshop),
       tags,
       note: String(raw.note || '').slice(0, 4000),
       loans,
@@ -763,6 +764,26 @@
       returnedDate: parseDate(raw.returnedDate) ? String(raw.returnedDate).slice(0, 10) : '',
       note: String(raw.note || '').slice(0, 1000),
       returnNote: String(raw.returnNote || '').slice(0, 1000)
+    };
+  }
+
+  function normalizeEshop(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const nsuid = String(raw.nsuid || '').trim();
+    if (!nsuid) return null;
+    return {
+      nsuid,
+      applicationId: String(raw.applicationId || '').trim().toUpperCase(),
+      title: String(raw.title || '').trim().slice(0, 200),
+      region: String(raw.region || '欧洲').slice(0, 20),
+      url: String(raw.url || '').trim(),
+      image: safeImage(raw.image),
+      price: Math.max(0, asNumber(raw.price, 0)),
+      regularPrice: Math.max(0, asNumber(raw.regularPrice, 0)),
+      discount: Boolean(raw.discount),
+      discountPercent: Math.max(0, Math.round(asNumber(raw.discountPercent, 0))),
+      currency: String(raw.currency || 'EUR').slice(0, 8),
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : ''
     };
   }
 
@@ -2299,6 +2320,7 @@
         '</div></section>' +
         (sold ? '<section class="drawer-section"><div class="drawer-section-head"><h3>售出信息</h3><button type="button" class="text-link" data-action="open-sale" data-id="' + esc(game.id) + '">' + icon('edit') + '编辑</button></div><div class="info-grid"><div class="info-cell"><small>' + icon('calendar') + '售出日期</small><strong>' + fmtDateLong(game.soldAt) + '</strong></div><div class="info-cell"><small>' + icon('wallet') + '售出价格</small><strong class="num">' + (game.soldPrice ? fmtMoneyExact(game.soldPrice) : '未记录') + '</strong></div><div class="info-cell"><small>' + icon('user') + '去向</small><strong>' + esc(game.soldTo || '未记录') + '</strong></div><div class="info-cell full"><small>' + icon('book') + '备注</small><strong>' + esc(game.saleNote || '无') + '</strong></div></div></section>' : '') +
         marketHTML +
+        eshopHTML(game) +
         sameHTML +
         photosHTML(game) +
         '<section class="drawer-section"><div class="drawer-section-head"><h3>游玩时长</h3><button type="button" class="text-link" data-action="add-play" data-id="' + esc(game.id) + '">' + icon('plus') + '记录一次</button></div>' +
@@ -2874,6 +2896,154 @@
     scheduleSave(0);
     refreshAfterMutation();
     toast('已恢复为在库。', 'success');
+  }
+
+  function eshopPriceText(item) {
+    if (!item) return '';
+    const currency = item.currency === 'EUR' ? '€' : (item.currency === 'GBP' ? '£' : (item.currency || ''));
+    const value = Number(item.price || 0);
+    return currency + value.toFixed(2);
+  }
+
+  async function eshopSearch(query) {
+    const native = isNativeApp();
+    if (native) {
+      const server = lanSelected >= 0 ? lanServers[lanSelected] : null;
+      if (!server) throw new Error('请先在「局域网同步」搜索电脑');
+      const result = await nativePlugin('LanSync').eshopSearch({ serverUrl: server.url, token: server.token, query });
+      return result && Array.isArray(result.items) ? result.items : [];
+    }
+    if (!serverMode) throw new Error('请通过电脑上的卡匣服务打开网页版');
+    const response = await fetch('/api/eshop/search?q=' + encodeURIComponent(query), { credentials: 'same-origin' });
+    if (!response.ok) throw new Error(await lanResponseError(response));
+    const result = await response.json();
+    return result && Array.isArray(result.items) ? result.items : [];
+  }
+
+  async function eshopGame(id) {
+    const native = isNativeApp();
+    if (native) {
+      const server = lanSelected >= 0 ? lanServers[lanSelected] : null;
+      if (!server) throw new Error('请先在「局域网同步」搜索电脑');
+      const result = await nativePlugin('LanSync').eshopGame({ serverUrl: server.url, token: server.token, id });
+      return result && result.item ? result.item : null;
+    }
+    if (!serverMode) throw new Error('请通过电脑上的卡匣服务打开网页版');
+    const response = await fetch('/api/eshop/game?id=' + encodeURIComponent(id), { credentials: 'same-origin' });
+    if (!response.ok) throw new Error(await lanResponseError(response));
+    const result = await response.json();
+    return result && result.item ? result.item : null;
+  }
+
+  function eshopHTML(game) {
+    const item = game.eshop;
+    if (!item) {
+      return '<section class="drawer-section eshop-section"><div class="drawer-section-head"><h3>商店关联 <span class="photo-count">实验</span></h3><button type="button" class="text-link" data-action="link-eshop" data-id="' + esc(game.id) + '">' + icon('plus') + '选择游戏</button></div><div class="eshop-empty">第一次选择一个商店游戏，之后价格和游玩记录都会对应到这张卡带。</div></section>';
+    }
+    const discount = item.discount && item.regularPrice > item.price;
+    return '<section class="drawer-section eshop-section"><div class="drawer-section-head"><h3>商店关联 <span class="photo-count">实验</span></h3><button type="button" class="text-link" data-action="link-eshop" data-id="' + esc(game.id) + '">' + icon('edit') + '更换</button></div>' +
+      '<div class="eshop-card"><div class="eshop-copy"><strong>' + esc(item.title || game.title) + '</strong><small>' + esc(item.region || '欧洲') + ' · ' + esc(item.publisher || '') + '</small><div class="eshop-price">' + (discount ? '<span class="eshop-was">' + esc(eshopPriceText({ ...item, price: item.regularPrice })) + '</span>' : '') + '<strong>' + esc(eshopPriceText(item)) + '</strong>' + (discount ? '<span class="eshop-discount">-' + item.discountPercent + '%</span>' : '') + '</div></div><div class="eshop-actions"><button type="button" class="btn btn-secondary btn-sm" data-action="refresh-eshop" data-id="' + esc(game.id) + '">刷新价格</button>' + (item.url ? '<a class="btn btn-secondary btn-sm" href="' + esc(item.url) + '" target="_blank" rel="noopener">商店页面</a>' : '') + '<button type="button" class="btn btn-ghost btn-sm" data-action="unlink-eshop" data-id="' + esc(game.id) + '">解除</button></div></div></section>';
+  }
+
+  function openEshopLink(gameId) {
+    const game = state.games.find((item) => item.id === gameId);
+    if (!game) return;
+    let results = [];
+    let busy = false;
+    const body = '<div class="eshop-search"><input id="eshopQuery" class="input" maxlength="80" placeholder="输入游戏名称，例如：Zelda" autocomplete="off"><button type="button" class="btn btn-primary btn-sm" id="eshopSearchBtn">搜索</button></div><div id="eshopResults" class="eshop-results"><div class="eshop-empty">输入游戏名称搜索商店。</div></div>';
+    const modal = createModal({
+      title: '关联商店游戏',
+      subtitle: '第一次手动选择，之后价格和游玩记录对应这张卡带。',
+      body,
+      footer: '<button type="button" class="btn btn-secondary" data-close>关闭</button>',
+      onMount: (layer) => {
+        const input = layer.querySelector('#eshopQuery');
+        const box = layer.querySelector('#eshopResults');
+        const button = layer.querySelector('#eshopSearchBtn');
+        const render = () => {
+          if (busy) {
+            box.innerHTML = '<div class="eshop-empty">正在搜索商店…</div>';
+            return;
+          }
+          box.innerHTML = results.length
+            ? results.map((item, index) => '<button type="button" class="eshop-result" data-eshop-pick="' + index + '"><span class="eshop-result-copy"><strong>' + esc(item.title) + '</strong><small>' + esc(item.region || '欧洲') + ' · ' + esc(item.publisher || '') + '</small></span><span class="eshop-result-price">' + esc(eshopPriceText(item)) + '</span></button>').join('')
+            : '<div class="eshop-empty">没有找到结果，换一个英文名试试。</div>';
+          box.querySelectorAll('[data-eshop-pick]').forEach((pick) => {
+            pick.addEventListener('click', () => {
+              const item = results[Number(pick.dataset.eshopPick)];
+              if (!item) return;
+              game.eshop = normalizeEshop(item);
+              if (item.applicationId) {
+                const ids = new Set(game.nintendoAppIds || []);
+                ids.add(String(item.applicationId).toUpperCase());
+                game.nintendoAppIds = Array.from(ids).slice(0, 20);
+              }
+              game.updatedAt = new Date().toISOString();
+              scheduleSave(0);
+              closeModal(modal, true);
+              refreshDrawer();
+              toast('已关联商店游戏：' + item.title + '。', 'success');
+            });
+          });
+        };
+        const search = async () => {
+          const query = input.value.trim();
+          if (!query || busy) return;
+          busy = true;
+          render();
+          try {
+            results = await eshopSearch(query);
+            busy = false;
+            render();
+          } catch (error) {
+            busy = false;
+            box.innerHTML = '<div class="eshop-empty">' + esc(error && error.message ? error.message : '商店搜索失败') + '</div>';
+          }
+        };
+        button.addEventListener('click', search);
+        input.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            search();
+          }
+        });
+        setTimeout(() => input.focus(), 100);
+      }
+    });
+  }
+
+  async function unlinkEshop(gameId) {
+    const game = state.games.find((item) => item.id === gameId);
+    if (!game || !game.eshop) return;
+    const confirmed = await askConfirm({
+      title: '解除商店关联',
+      heading: '解除这张卡带的商店游戏？',
+      message: '会移除商店价格和关联记录，卡带资料和游玩记录保留。',
+      confirmText: '解除',
+      danger: true
+    });
+    if (!confirmed) return;
+    game.eshop = null;
+    game.updatedAt = new Date().toISOString();
+    scheduleSave(0);
+    refreshDrawer();
+    toast('已解除商店关联。', 'success');
+  }
+
+  async function refreshEshop(gameId) {
+    const game = state.games.find((item) => item.id === gameId);
+    if (!game || !game.eshop) return;
+    try {
+      const item = await eshopGame(game.eshop.nsuid);
+      if (!item) throw new Error('商店里没有这个游戏');
+      game.eshop = normalizeEshop(item);
+      game.updatedAt = new Date().toISOString();
+      scheduleSave(0);
+      refreshDrawer();
+      toast('商店价格已更新。', 'success');
+    } catch (error) {
+      toast(error && error.message ? error.message : '商店价格更新失败', 'error');
+    }
   }
 
   function openLoanModal(id) {
@@ -5247,6 +5417,15 @@
       } else if (action === 'photo-view') {
         event.preventDefault();
         if (id) openPhotoViewer(id, Number(actionElement.dataset.index || 0));
+      } else if (action === 'link-eshop') {
+        event.preventDefault();
+        if (id) openEshopLink(id);
+      } else if (action === 'refresh-eshop') {
+        event.preventDefault();
+        if (id) refreshEshop(id);
+      } else if (action === 'unlink-eshop') {
+        event.preventDefault();
+        unlinkEshop(id);
       } else if (action === 'open-market') {
         event.preventDefault();
         openMarketModal(id);

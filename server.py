@@ -31,7 +31,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 ROOT = Path(__file__).resolve().parent
 SYNC_DIR = Path(os.environ.get("KAXIA_DATA_DIR") or (ROOT / "data")).resolve()
@@ -228,6 +228,7 @@ def save_debug_report(payload: dict) -> dict:
         "version": str(payload.get("version", ""))[:40],
         "platform": str(payload.get("platform", ""))[:120],
         "route": str(payload.get("route", ""))[:200],
+        "status": "open",
         "note": note,
         "screenshots": files,
         "logs": logs,
@@ -262,11 +263,92 @@ def debug_reports(limit: int = 30) -> list:
     for folder in folders[:limit]:
         try:
             report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+            report.setdefault("status", "open")
             report.pop("logs", None)
             items.append(report)
         except Exception:
             continue
     return items
+
+
+ESHOP_CACHE = {}
+ESHOP_LOCK = threading.Lock()
+
+
+def eshop_item(doc: dict) -> dict:
+    nsuids = doc.get("nsuid_txt") or []
+    if not isinstance(nsuids, list) or not nsuids:
+        return None
+    if str(doc.get("type", "")) != "GAME":
+        return None
+    regular = doc.get("price_regular_f")
+    lowest = doc.get("price_lowest_f")
+    try:
+        regular = float(regular) if regular is not None else 0
+    except Exception:
+        regular = 0
+    try:
+        lowest = float(lowest) if lowest is not None else 0
+    except Exception:
+        lowest = 0
+    discount = bool(doc.get("price_has_discount_b"))
+    if lowest < 0:
+        lowest = 0
+    url = str(doc.get("url", ""))
+    if url.startswith("/en-gb"):
+        url = "https://www.nintendo.co.uk" + url[6:]
+    elif url.startswith("/"):
+        url = "https://www.nintendo.co.uk" + url
+    return {
+        "nsuid": str(nsuids[0]),
+        "applicationId": str(doc.get("application_id_s", "")),
+        "title": str(doc.get("title", "")),
+        "publisher": str(doc.get("publisher", "")),
+        "image": str(doc.get("image_url", "")),
+        "url": url,
+        "price": lowest if discount else regular,
+        "regularPrice": regular,
+        "discount": discount,
+        "discountPercent": int(doc.get("price_discount_percentage_f", 0) or 0),
+        "currency": "EUR",
+        "region": "欧洲",
+        "updatedAt": iso_now()
+    }
+
+
+def eshop_search(query: str) -> list:
+    key = "q:" + query.lower()
+    now = time.time()
+    with ESHOP_LOCK:
+        cached = ESHOP_CACHE.get(key)
+        if cached and now - cached[0] < 300:
+            return cached[1]
+    url = "https://search.nintendo-europe.com/en/select?" + urlencode({"q": query, "rows": 100, "wt": "json"})
+    request = urllib.request.Request(url, headers={"User-Agent": "kaxia-eshop"})
+    with urllib.request.urlopen(request, timeout=8) as response:
+        root = json.loads(response.read().decode("utf-8"))
+    docs = root.get("response", {}).get("docs", []) if isinstance(root, dict) else []
+    items = []
+    seen = set()
+    for doc in docs:
+        item = eshop_item(doc)
+        if not item or item["nsuid"] in seen:
+            continue
+        seen.add(item["nsuid"])
+        items.append(item)
+        if len(items) >= 12:
+            break
+    with ESHOP_LOCK:
+        ESHOP_CACHE[key] = (now, items)
+    return items
+
+
+def eshop_game(nsuid: str) -> dict:
+    items = eshop_search("nsuid_txt:" + nsuid)
+    for item in items:
+        if item["nsuid"] == nsuid:
+            return item
+    return None
 
 
 def read_sync_state() -> dict:
@@ -543,6 +625,39 @@ class AppHandler(SimpleHTTPRequestHandler):
         if path.startswith("/data") or path.startswith("/data/"):
             self._json(404, {"ok": False, "error": "文件不存在"})
             return
+        if path == "/api/eshop/search":
+            if not self._authorized():
+                self._json(401, {"ok": False, "error": "配对码不正确"})
+                return
+            query = (parse_qs(urlparse(self.path).query).get("q") or [""])[0].strip()
+            if not query:
+                self._json(400, {"ok": False, "error": "缺少搜索词"})
+                return
+            try:
+                items = eshop_search(query)
+            except Exception as error:
+                self._json(502, {"ok": False, "error": f"商店搜索失败：{error}"})
+                return
+            self._json(200, {"ok": True, "items": items})
+            return
+        if path == "/api/eshop/game":
+            if not self._authorized():
+                self._json(401, {"ok": False, "error": "配对码不正确"})
+                return
+            nsuid = (parse_qs(urlparse(self.path).query).get("id") or [""])[0].strip()
+            if not nsuid:
+                self._json(400, {"ok": False, "error": "缺少游戏编号"})
+                return
+            try:
+                item = eshop_game(nsuid)
+            except Exception as error:
+                self._json(502, {"ok": False, "error": f"商店读取失败：{error}"})
+                return
+            if not item:
+                self._json(404, {"ok": False, "error": "商店里没有这个游戏"})
+                return
+            self._json(200, {"ok": True, "item": item})
+            return
         if path == "/api/debug/reports":
             if not self._authorized():
                 self._json(401, {"ok": False, "error": "配对码不正确"})
@@ -628,6 +743,30 @@ class AppHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path == "/api/debug/status":
+            if not self._authorized():
+                self._json(401, {"ok": False, "error": "配对码不正确"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+            except Exception:
+                payload = {}
+            report_id = str(payload.get("id", ""))
+            status = str(payload.get("status", ""))
+            if status not in ("open", "resolved"):
+                self._json(400, {"ok": False, "error": "状态无效"})
+                return
+            try:
+                path_report = DEBUG_DIR / report_id / "report.json"
+                report = json.loads(path_report.read_text(encoding="utf-8"))
+                report["status"] = status
+                path_report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                self._json(404, {"ok": False, "error": "调试报告不存在"})
+                return
+            self._json(200, {"ok": True, "id": report_id, "status": status})
+            return
         if path == "/api/debug/report":
             if not self._authorized():
                 self._json(401, {"ok": False, "error": "配对码不正确"})
